@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -362,8 +363,18 @@ func TestContentModeration_ExternalImageURLNotCachedInCleanCache(t *testing.T) {
 	require.True(t, dInline2.Allowed)
 	require.Equal(t, int32(3), upstreamCalls.Load(), "内联 Base64 图片应继续命中 Clean Cache")
 
-	// 3. 超过上限的多张内联图片每次只随机抽检一张：放行结论不得缓存，后续请求必须重新抽检。
-	multiBody := []byte(`{"messages":[{"role":"user","content":[{"type":"text","text":"multi"},{"type":"image_url","image_url":{"url":"data:image/png;base64,AAAA"}},{"type":"image_url","image_url":{"url":"data:image/png;base64,BBBB"}}]}]}`)
+	// 3. 超过上限的多张内联图片不复用放行缓存，后续请求必须重新审核。
+	multiParts := []map[string]any{{"type": "text", "text": "multi"}}
+	for i := range maxContentModerationInputImages + 1 {
+		multiParts = append(multiParts, map[string]any{
+			"type":      "image_url",
+			"image_url": map[string]any{"url": fmt.Sprintf("data:image/png;base64,IMG%02d", i)},
+		})
+	}
+	multiBody, err := json.Marshal(map[string]any{
+		"messages": []map[string]any{{"role": "user", "content": multiParts}},
+	})
+	require.NoError(t, err)
 	for i := range 2 {
 		dMulti, checkErr := svc.Check(context.Background(), ContentModerationCheckInput{
 			UserID:   1,
@@ -373,7 +384,7 @@ func TestContentModeration_ExternalImageURLNotCachedInCleanCache(t *testing.T) {
 		})
 		require.NoError(t, checkErr)
 		require.True(t, dMulti.Allowed)
-		require.Equal(t, int32(4+i), upstreamCalls.Load(), "抽检的多图输入不得命中 Clean Cache")
+		require.Equal(t, int32(4+i), upstreamCalls.Load(), "超限多图输入不得命中 Clean Cache")
 	}
 }
 
