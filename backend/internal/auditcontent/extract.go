@@ -1256,6 +1256,13 @@ func extractGeminiRoot(document *Document, root map[string]any) {
 			appendGeminiContents(document, value)
 		}
 	}
+	if input, exists := root["input"]; exists {
+		appendGeminiInteractionInput(document, input)
+	}
+	if prompt, exists := root["prompt"]; exists {
+		markContentBearing(document, prompt)
+		appendContent(document, prompt, "user", SourceMessage, true, true)
+	}
 	appendGeminiInstances(document, root["instances"])
 	if requestsValue, exists := root["requests"]; exists && hasNonEmptyValue(requestsValue) {
 		requests, ok := asSlice(requestsValue)
@@ -1327,6 +1334,86 @@ func appendGeminiContents(document *Document, value any) {
 			continue
 		}
 		appendGeminiParts(document, parts, normalizedRole(content["role"]), SourceMessage, index == len(contents)-1)
+	}
+}
+
+func appendGeminiInteractionInput(document *Document, value any) {
+	switch typed := value.(type) {
+	case string:
+		markContentBearing(document, typed)
+		appendText(document, typed, "user", SourceMessage, true, true)
+	case map[string]any:
+		role := roleOr(normalizedRole(typed["role"]), "user")
+		if parts, exists := typed["parts"]; exists {
+			appendGeminiParts(document, parts, role, SourceMessage, true)
+			return
+		}
+		if content, exists := typed["content"]; exists {
+			markContentBearing(document, content)
+			appendContent(document, content, role, SourceMessage, true, true)
+			if text, hasText := typed["text"]; hasText {
+				markContentBearing(document, text)
+				appendStructured(document, text, role, SourceMessage, true, true)
+			}
+			return
+		}
+		markContentBearing(document, typed)
+		appendContent(document, typed, role, SourceMessage, true, true)
+	case []any:
+		if len(typed) == 0 {
+			return
+		}
+		hasRoleTurn := false
+		for _, rawItem := range typed {
+			if item, ok := rawItem.(map[string]any); ok && normalizedRole(item["role"]) != "" {
+				hasRoleTurn = true
+				break
+			}
+		}
+		if hasRoleTurn {
+			for index, rawItem := range typed {
+				item, ok := rawItem.(map[string]any)
+				if !ok {
+					if hasNonEmptyValue(rawItem) {
+						markIncompleteContent(document)
+					}
+					continue
+				}
+				role := normalizedRole(item["role"])
+				current := index == len(typed)-1
+				if parts, exists := item["parts"]; exists {
+					appendGeminiParts(document, parts, role, SourceMessage, current)
+					continue
+				}
+				recognized := false
+				if content, exists := item["content"]; exists {
+					recognized = true
+					markContentBearing(document, content)
+					appendContent(document, content, role, SourceMessage, current, true)
+				}
+				if text, exists := item["text"]; exists {
+					recognized = true
+					markContentBearing(document, text)
+					appendStructured(document, text, role, SourceMessage, current, true)
+				}
+				if !recognized && (len(item) > 1 || role == "") && hasNonEmptyValue(item) {
+					markIncompleteContent(document)
+				}
+			}
+			return
+		}
+		for _, rawItem := range typed {
+			if item, ok := rawItem.(map[string]any); ok && hasAnyKey(item, "inline_data", "inlineData", "file_data", "fileData") {
+				appendGeminiParts(document, []any{item}, "user", SourceMessage, true)
+				continue
+			}
+			markContentBearing(document, rawItem)
+			appendContent(document, rawItem, "user", SourceMessage, true, true)
+		}
+	default:
+		if hasNonEmptyValue(typed) {
+			markIncompleteContent(document)
+		}
 	}
 }
 
@@ -1755,7 +1842,7 @@ func appendContent(document *Document, value any, role string, source Source, cu
 			appendImageValues(document, typed, contentRole, contentSource, current, controlled, false)
 		}
 		if isImageType(typeName) && !hasAnyKey(typed, "text", "content") {
-			markUnknownNonEmptyFields(document, typed, "type", "image_url", "url", "file_id", "detail", "source", "data", "media_type", "mime_type", "filename")
+			markUnknownNonEmptyFields(document, typed, "type", "image_url", "url", "uri", "file_uri", "fileUri", "file_id", "detail", "source", "data", "media_type", "mime_type", "filename")
 			return
 		}
 		if typeName == "tool_result" {
